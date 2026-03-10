@@ -1,11 +1,13 @@
 /**
  * 视频 AI 助手 - Content Script
- * 在 B 站视频页注入：获取当前播放时间、视频 ID，展示「问 AI」面板并发送问答请求
+ * 支持 B 站 + YouTube：获取当前播放时间、视频 ID，展示「问 AI」面板并发送问答请求
  */
 (function () {
   'use strict';
 
   const STATE = {
+    platform: null,
+    videoId: null,
     bvid: null,
     cid: null,
     panelOpen: false,
@@ -14,15 +16,33 @@
     container: null,
   };
 
+  function detectPlatform() {
+    const host = location.host;
+    if (host.includes('bilibili.com')) return 'bilibili';
+    if (host.includes('youtube.com')) return 'youtube';
+    return 'unknown';
+  }
+
   function getBvid() {
     const m = location.pathname.match(/\/video\/(BV[\w]+)/);
     return m ? m[1] : null;
   }
 
+  function getYoutubeId() {
+    try {
+      const url = new URL(location.href);
+      return url.searchParams.get('v');
+    } catch (_) {
+      return null;
+    }
+  }
+
   function findVideoElement() {
-    return document.querySelector('.bilibili-player-video video') ||
-           document.querySelector('#bilibiliPlayer video') ||
-           document.querySelector('video');
+    return (
+      document.querySelector('.bilibili-player-video video') ||
+      document.querySelector('#bilibiliPlayer video') ||
+      document.querySelector('video')
+    );
   }
 
   function createUI() {
@@ -82,16 +102,28 @@
       crawlStatusEl.textContent = text;
       crawlStatusEl.className = 'video-ai-helper-crawl-status ' + (done ? 'done' : 'crawling');
       if (retryCrawlBtn) {
-        retryCrawlBtn.style.display = (done && (text === '未爬取' || text.startsWith('爬取完成（0'))) ? 'inline-block' : 'none';
+        const showRetry =
+          done &&
+          (text === '未爬取' || text.startsWith('爬取完成（0'));
+        retryCrawlBtn.style.display = showRetry ? 'inline-block' : 'none';
       }
     }
 
     async function updateCrawlStatus() {
-      if (!STATE.bvid) { setCrawlStatus('', true); return; }
+      if (!STATE.bvid) {
+        setCrawlStatus('', true);
+        return;
+      }
       try {
         const res = await chrome.runtime.sendMessage({
           type: 'GET_CACHE_INFO',
-          payload: { bvid: STATE.bvid, cid: STATE.cid, currentTimeSeconds: STATE.currentTime },
+          payload: {
+            bvid: STATE.bvid,
+            cid: STATE.cid,
+            currentTimeSeconds: STATE.currentTime,
+            platform: STATE.platform,
+            videoId: STATE.videoId,
+          },
         });
         if (res && res.error) {
           setCrawlStatus('', true);
@@ -123,7 +155,14 @@
     retryCrawlBtn.addEventListener('click', () => {
       if (!STATE.bvid) return;
       setCrawlStatus('爬取中…', false);
-      chrome.runtime.sendMessage({ type: 'START_CRAWL', bvid: STATE.bvid }).catch(() => {});
+      chrome.runtime.sendMessage({
+        type: 'START_CRAWL',
+        payload: {
+          bvid: STATE.bvid,
+          platform: STATE.platform,
+          videoId: STATE.videoId,
+        },
+      }).catch(() => {});
     });
 
     submitBtn.addEventListener('click', async () => {
@@ -137,7 +176,8 @@
         if (done) return;
         done = true;
         answerEl.classList.remove('loading');
-        answerEl.textContent = '请求超时（约 90 秒）。\n\n查看报错：打开 chrome://extensions/ → 找到「视频AI助手」→ 点击「Service Worker」→ 在 Console 里看红色报错。';
+        answerEl.textContent =
+          '请求超时（约 90 秒）。\n\n查看报错：打开 chrome://extensions/ → 找到「视频AI助手」→ 点击「Service Worker」→ 在 Console 里看红色报错。';
       }, timeoutMs);
       try {
         const res = await chrome.runtime.sendMessage({
@@ -147,6 +187,8 @@
             cid: STATE.cid,
             currentTimeSeconds: STATE.currentTime,
             question,
+            platform: STATE.platform,
+            videoId: STATE.videoId,
           },
         });
         if (done) return;
@@ -181,6 +223,8 @@
             bvid: STATE.bvid,
             cid: STATE.cid,
             currentTimeSeconds: STATE.videoEl ? STATE.videoEl.currentTime : STATE.currentTime,
+            platform: STATE.platform,
+            videoId: STATE.videoId,
           },
         });
         if (res && res.error) {
@@ -190,9 +234,11 @@
           const n = res.segmentCount ?? 0;
           const preview = (res.contextPreview || '').trim() || '(当前时间点附近无内容)';
           const title = res.title ? `《${res.title}》\n\n` : '';
-          answerEl.textContent = title + `来源: ${s}，共 ${n} 条。\n当前时间点附近发给 AI 的上下文：\n\n${preview}`;
+          answerEl.textContent =
+            title + `来源: ${s}，共 ${n} 条。\n当前时间点附近发给 AI 的上下文：\n\n${preview}`;
           if (n === 0) {
-            answerEl.textContent += '\n\n👉 该视频尚未爬取完成。打开视频页时会自动开始爬取，请确保整视频处理服务已启动（crawler），并在扩展设置中填写服务 URL。爬取完成后刷新本页再试。';
+            answerEl.textContent +=
+              '\n\n👉 该视频尚未爬取完成。打开视频页时会自动开始爬取，请确保整视频处理服务已启动（crawler），并在扩展设置中填写服务 URL。爬取完成后刷新本页再试。';
           }
         }
       } catch (e) {
@@ -226,25 +272,34 @@
   }
 
   async function ensureVideoIds() {
-    STATE.bvid = getBvid();
-    if (!STATE.bvid) return;
-    try {
-      const res = await chrome.runtime.sendMessage({
-        type: 'GET_VIDEO_INFO',
-        payload: { bvid: STATE.bvid },
-      });
-      if (res && res.cid) STATE.cid = res.cid;
-    } catch (_) {}
-    if (!STATE.cid) {
+    STATE.platform = detectPlatform();
+    if (STATE.platform === 'bilibili') {
+      const bvid = getBvid();
+      STATE.videoId = bvid;
+      STATE.bvid = bvid;
+      if (!STATE.bvid) return;
       try {
-        const r = await fetch(
-          `https://api.bilibili.com/x/player/pagelist?bvid=${encodeURIComponent(STATE.bvid)}`
-        );
-        const data = await r.json();
-        if (data.code === 0 && data.data && data.data[0]) {
-          STATE.cid = data.data[0].cid;
-        }
+        const res = await chrome.runtime.sendMessage({
+          type: 'GET_VIDEO_INFO',
+          payload: { bvid: STATE.bvid },
+        });
+        if (res && res.cid) STATE.cid = res.cid;
       } catch (_) {}
+      if (!STATE.cid) {
+        try {
+          const r = await fetch(
+            `https://api.bilibili.com/x/player/pagelist?bvid=${encodeURIComponent(STATE.bvid)}`
+          );
+          const data = await r.json();
+          if (data.code === 0 && data.data && data.data[0]) {
+            STATE.cid = data.data[0].cid;
+          }
+        } catch (_) {}
+      }
+    } else if (STATE.platform === 'youtube') {
+      const vid = getYoutubeId();
+      STATE.videoId = vid;
+      STATE.bvid = vid ? 'yt_' + vid : null;
     }
   }
 
@@ -257,7 +312,14 @@
     }, 500);
     ensureVideoIds().then(() => {
       if (STATE.bvid) {
-        chrome.runtime.sendMessage({ type: 'START_CRAWL', bvid: STATE.bvid }).catch(() => {});
+        chrome.runtime.sendMessage({
+          type: 'START_CRAWL',
+          payload: {
+            bvid: STATE.bvid,
+            platform: STATE.platform,
+            videoId: STATE.videoId,
+          },
+        }).catch(() => {});
       }
     });
   }

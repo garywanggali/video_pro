@@ -23,9 +23,15 @@ async function getPagelist(bvid) {
 }
 
 // ---------- 整视频处理（唯一数据源） ----------
-async function fetchSegmentsFromProcessor(processorUrl, bvid) {
+async function fetchSegmentsFromProcessor(processorUrl, bvid, platform, videoId) {
   const base = processorUrl.replace(/\/$/, '');
-  const url = `${base}/segments?bvid=${encodeURIComponent(bvid)}`;
+  let url;
+  if (platform === 'youtube' && videoId) {
+    const videoUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+    url = `${base}/segments?url=${encodeURIComponent(videoUrl)}&key=${encodeURIComponent(bvid)}`;
+  } else {
+    url = `${base}/segments?bvid=${encodeURIComponent(bvid)}`;
+  }
   console.log('[视频AI助手] 请求爬取:', url);
   const res = await fetch(url, { method: 'GET' });
   console.log('[视频AI助手] 响应 status:', res.status, res.statusText);
@@ -44,22 +50,25 @@ async function fetchSegmentsFromProcessor(processorUrl, bvid) {
   };
 }
 
-async function ensureVideoSegments(bvid, cid) {
+async function ensureVideoSegments(bvid, cid, platform, videoId) {
   const cached = await getVideo(bvid);
   if (cached && cached.segments && cached.segments.length > 0) return cached;
 
   const processorUrl = await getStorage('video_processor_url');
+  const plat = platform || 'bilibili';
   if (!processorUrl) {
-    const page = await getPagelist(bvid);
+    let page = null;
+    if (plat === 'bilibili') page = await getPagelist(bvid);
     const record = { bvid, cid: page?.cid || cid, title: '', segments: [], fetchedAt: Date.now(), source: 'processor' };
     await putVideo(record);
     return record;
   }
 
   try {
-    const data = await fetchSegmentsFromProcessor(processorUrl, bvid);
+    const data = await fetchSegmentsFromProcessor(processorUrl, bvid, plat, videoId);
     if (data && data.segments.length > 0) {
-      const page = await getPagelist(bvid);
+      let page = null;
+      if (plat === 'bilibili') page = await getPagelist(bvid);
       const record = {
         bvid,
         cid: page?.cid || cid,
@@ -73,13 +82,14 @@ async function ensureVideoSegments(bvid, cid) {
     }
   } catch (_) {}
 
-  const page = await getPagelist(bvid);
+  let page = null;
+  if (plat === 'bilibili') page = await getPagelist(bvid);
   const record = { bvid, cid: page?.cid || cid, title: '', segments: [], fetchedAt: Date.now(), source: 'processor' };
   await putVideo(record);
   return record;
 }
 
-async function startCrawl(bvid) {
+async function startCrawl(bvid, platform, videoId) {
   const processorUrl = await getStorage('video_processor_url');
   if (!processorUrl) {
     console.log('[视频AI助手] 未配置 processorUrl，跳过爬取');
@@ -90,14 +100,16 @@ async function startCrawl(bvid) {
     console.log('[视频AI助手] 已有缓存，跳过:', bvid);
     return;
   }
-  console.log('[视频AI助手] 开始爬取:', bvid);
+  const plat = platform || 'bilibili';
+  console.log('[视频AI助手] 开始爬取:', bvid, plat);
   crawlingBvids.add(bvid);
   try {
-    const data = await fetchSegmentsFromProcessor(processorUrl, bvid);
+    const data = await fetchSegmentsFromProcessor(processorUrl, bvid, plat, videoId);
     const segmentCount = data && data.segments ? data.segments.length : 0;
     console.log('[视频AI助手] 爬取结束:', bvid, 'segmentCount=', segmentCount);
     if (segmentCount > 0) {
-      const page = await getPagelist(bvid);
+      let page = null;
+      if (plat === 'bilibili') page = await getPagelist(bvid);
       const record = {
         bvid,
         cid: page?.cid,
@@ -109,12 +121,12 @@ async function startCrawl(bvid) {
       await putVideo(record);
     }
     try {
-      const tabs = await chrome.tabs.query({ url: '*://www.bilibili.com/video/*' });
+      const tabs = await chrome.tabs.query({ url: ['*://www.bilibili.com/video/*', '*://www.youtube.com/watch*'] });
       tabs.forEach((tab) => {
         chrome.tabs.sendMessage(tab.id, { type: 'CRAWL_DONE', bvid, segmentCount }).catch(() => {});
       });
     } catch (_) {}
-    } catch (e) {
+  } catch (e) {
     console.warn('[视频AI助手] startCrawl 异常:', bvid, e.message || e);
   }
   crawlingBvids.delete(bvid);
@@ -193,9 +205,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const tabId = sender.tab && sender.tab.id ? sender.tab.id : null;
 
   if (msg.type === 'START_CRAWL') {
-    const bvid = msg.bvid || msg.payload?.bvid;
-    if (bvid && /^BV[\w]+$/.test(bvid)) {
-      startCrawl(bvid).then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: false }));
+    const payload = msg.payload || {};
+    const bvid = payload.bvid || msg.bvid;
+    const platform = payload.platform || 'bilibili';
+    const videoId = payload.videoId || (platform === 'bilibili' ? bvid : null);
+    const validBvid = bvid && (platform === 'youtube' ? /^yt_[\w-]+$/.test(bvid) : /^BV[\w]+$/.test(bvid));
+    if (validBvid) {
+      startCrawl(bvid, platform, videoId).then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: false }));
     } else {
       sendResponse({ ok: false });
     }
@@ -220,14 +236,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'GET_CACHE_INFO') {
-    const { bvid, cid, currentTimeSeconds } = msg.payload || {};
+    const payload = msg.payload || {};
+    const { bvid, cid, currentTimeSeconds } = payload;
+    const platform = payload.platform || 'bilibili';
+    const videoId = payload.videoId || (platform === 'bilibili' ? bvid : null);
     if (!bvid) {
       sendResponse({ error: '缺少 bvid' });
       return true;
     }
     (async () => {
       try {
-        const record = await ensureVideoSegments(bvid, cid);
+        const record = await ensureVideoSegments(bvid, cid, platform, videoId);
         if (!record) return { error: '无法获取该视频数据' };
         const t = currentTimeSeconds ?? 0;
         let contextText = getContextAtTime(record.segments, t, DEFAULT_WINDOW_SECONDS);
@@ -248,7 +267,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'ASK_AI') {
-    const { bvid, cid, currentTimeSeconds, question } = msg.payload || {};
+    const payload = msg.payload || {};
+    const { bvid, cid, currentTimeSeconds, question } = payload;
+    const platform = payload.platform || 'bilibili';
+    const videoId = payload.videoId || (platform === 'bilibili' ? bvid : null);
     if (!bvid || question == null) {
       sendResponse({ error: '缺少 bvid 或问题' });
       return true;
@@ -265,7 +287,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         const baseUrl = (await getStorage('openai_base_url')) || undefined;
         const model = (await getStorage('openai_model')) || 'deepseek-chat';
-        const record = await ensureVideoSegments(bvid, cid);
+        const record = await ensureVideoSegments(bvid, cid, platform, videoId);
         let contextText = record
           ? getContextAtTime(record.segments, currentTimeSeconds || 0, DEFAULT_WINDOW_SECONDS)
           : '';

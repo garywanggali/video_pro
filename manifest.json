@@ -11,6 +11,8 @@
     "https://www.bilibili.com/*",
     "https://api.bilibili.com/*",
     "https://*.bilibili.com/*",
+    "https://www.youtube.com/*",
+    "https://*.youtube.com/*",
     "https://api.openai.com/*",
     "https://api.deepseek.com/*",
     "http://localhost/*"
@@ -20,7 +22,10 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://www.bilibili.com/video/*"],
+      "matches": [
+        "https://www.bilibili.com/video/*",
+        "https://www.youtube.com/watch*"
+      ],
       "js": ["content.js"],
       "css": ["content.css"],
       "run_at": "document_idle"

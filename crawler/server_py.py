@@ -24,12 +24,16 @@ TMP_DIR.mkdir(exist_ok=True)
 CACHE_DIR.mkdir(exist_ok=True)
 
 
-def _cache_path(bvid: str) -> Path:
-    return CACHE_DIR / f"{bvid}.json"
+def _safe_filename(name: str) -> str:
+    return re.sub(r"[^\w\-]", "_", name)
 
 
-def _load_from_disk(bvid: str):
-    p = _cache_path(bvid)
+def _cache_path(key: str) -> Path:
+    return CACHE_DIR / f"{_safe_filename(key)}.json"
+
+
+def _load_from_disk(key: str):
+    p = _cache_path(key)
     if not p.exists():
         return None
     try:
@@ -42,8 +46,8 @@ def _load_from_disk(bvid: str):
     return None
 
 
-def _save_to_disk(bvid: str, data: dict):
-    p = _cache_path(bvid)
+def _save_to_disk(key: str, data: dict):
+    p = _cache_path(key)
     try:
         with open(p, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=0)
@@ -63,8 +67,8 @@ def get_video_title(bvid: str) -> str:
         return ""
 
 
-def download_audio(bvid: str) -> Path:
-    out_path = TMP_DIR / f"{bvid}.wav"
+def download_audio_bilibili(bvid: str) -> Path:
+    out_path = TMP_DIR / f"{_safe_filename(bvid)}.wav"
     if out_path.exists():
         print("[crawler] 使用已存在音频:", out_path)
         return out_path
@@ -81,6 +85,32 @@ def download_audio(bvid: str) -> Path:
             "--no-check-certificate",
             "--progress",
             url,
+        ],
+        check=True,
+        timeout=600,
+    )
+    print("-" * 50)
+    print("[crawler] 下载完成:", out_path)
+    return out_path
+
+
+def download_audio_from_url(video_url: str, key: str) -> Path:
+    out_path = TMP_DIR / f"{_safe_filename(key)}.wav"
+    if out_path.exists():
+        print("[crawler] 使用已存在音频:", out_path)
+        return out_path
+    print("[crawler] 开始下载音频 (下方为 yt-dlp 进度):", video_url)
+    print("-" * 50)
+    subprocess.run(
+        [
+            "yt-dlp",
+            "-x",
+            "--audio-format", "wav",
+            "--audio-quality", "0",
+            "-o", str(out_path),
+            "--no-check-certificate",
+            "--progress",
+            video_url,
         ],
         check=True,
         timeout=600,
@@ -107,7 +137,7 @@ def transcribe_local(wav_path: Path, model_size: str = "base"):
     return segments
 
 
-def crawl_video(bvid: str):
+def crawl_bilibili(bvid: str):
     if bvid in CACHE:
         c = CACHE[bvid]
         print("[crawler] 命中内存缓存:", bvid, "segments=", len(c.get("segments") or []))
@@ -117,9 +147,9 @@ def crawl_video(bvid: str):
         print("[crawler] 从本地加载:", bvid, "segments=", len(disk_data.get("segments") or []))
         CACHE[bvid] = disk_data
         return disk_data
-    print("[crawler] 开始爬取视频:", bvid)
+    print("[crawler] 开始爬取 B 站视频:", bvid)
     title = get_video_title(bvid)
-    wav_path = download_audio(bvid)
+    wav_path = download_audio_bilibili(bvid)
     segments = transcribe_local(wav_path)
     result = {"segments": segments, "title": title}
     CACHE[bvid] = result
@@ -128,19 +158,49 @@ def crawl_video(bvid: str):
     return result
 
 
+def crawl_by_url(video_url: str, key: str):
+    if key in CACHE:
+        c = CACHE[key]
+        print("[crawler] 命中内存缓存:", key, "segments=", len(c.get("segments") or []))
+        return c
+    disk_data = _load_from_disk(key)
+    if disk_data:
+        print("[crawler] 从本地加载:", key, "segments=", len(disk_data.get("segments") or []))
+        CACHE[key] = disk_data
+        return disk_data
+    print("[crawler] 开始爬取视频 (URL):", video_url)
+    wav_path = download_audio_from_url(video_url, key)
+    segments = transcribe_local(wav_path)
+    result = {"segments": segments, "title": ""}
+    CACHE[key] = result
+    _save_to_disk(key, result)
+    print("[crawler] 爬取完成:", key, "segments=", len(segments))
+    return result
+
+
 @app.route("/segments")
 def segments():
     bvid = request.args.get("bvid", "").strip()
-    print("[crawler] 收到请求 /segments bvid=", bvid)
-    if not bvid or not re.match(r"^BV[\w]+$", bvid):
-        return jsonify({"error": "缺少或无效的 bvid"}), 400
-    try:
-        data = crawl_video(bvid)
-        print("[crawler] 返回 /segments:", bvid, "segments=", len(data.get("segments") or []))
-        return jsonify(data)
-    except Exception as e:
-        print("[crawler] /segments 错误:", bvid, e)
-        return jsonify({"error": str(e)}), 500
+    url = request.args.get("url", "").strip()
+    key = request.args.get("key", "").strip()
+    print("[crawler] 收到请求 /segments bvid=", bvid, "url=", url[:60] if url else None, "key=", key or None)
+    if url and key:
+        try:
+            data = crawl_by_url(url, key)
+            print("[crawler] 返回 /segments (url):", key, "segments=", len(data.get("segments") or []))
+            return jsonify(data)
+        except Exception as e:
+            print("[crawler] /segments 错误 (url):", key, e)
+            return jsonify({"error": str(e)}), 500
+    if bvid and re.match(r"^BV[\w]+$", bvid):
+        try:
+            data = crawl_bilibili(bvid)
+            print("[crawler] 返回 /segments:", bvid, "segments=", len(data.get("segments") or []))
+            return jsonify(data)
+        except Exception as e:
+            print("[crawler] /segments 错误:", bvid, e)
+            return jsonify({"error": str(e)}), 500
+    return jsonify({"error": "缺少或无效的 bvid，或缺少 url+key"}), 400
 
 
 @app.route("/")
@@ -148,12 +208,16 @@ def index():
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>整视频爬取服务</title></head><body>
 <h1>整视频爬取服务（Python 本地模型）</h1>
 <p>yt-dlp + faster-whisper，无需 OpenAI Key。</p>
-<p><strong>接口：</strong> <code>GET /segments?bvid=BVxxx</code></p>
+<p><strong>接口：</strong></p>
+<ul>
+  <li>B 站: <code>GET /segments?bvid=BVxxx</code></li>
+  <li>YouTube: <code>GET /segments?url=https://www.youtube.com/watch?v=xxx&key=yt_xxx</code></li>
+</ul>
 <p>插件设置里「整视频处理服务 URL」填 <code>http://localhost:{PORT}</code></p>
 </body></html>"""
 
 
 if __name__ == "__main__":
     print(f"整视频爬取服务: http://localhost:{PORT}")
-    print("GET /segments?bvid=BVxxx 获取该视频时间戳转写（本地 faster-whisper）")
+    print("GET /segments?bvid=BVxxx (B站) 或 ?url=...&key=yt_xxx (YouTube) 获取时间戳转写")
     app.run(host="0.0.0.0", port=PORT, threaded=True)
