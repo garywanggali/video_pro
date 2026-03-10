@@ -1,0 +1,5 @@
+# 本地 Python 爬取服务（yt-dlp + faster-whisper，无需 OpenAI Key）
+# Python 3.9+
+flask>=3.0.0
+faster-whisper>=1.0.0
+requests>=2.28.0

@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>视频AI助手 设置</title>
+  <style>
+    body { width: 360px; padding: 16px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 14px; }
+    h2 { margin: 0 0 12px; font-size: 16px; }
+    label { display: block; margin-bottom: 4px; color: #333; }
+    input[type="password"], input[type="text"] { width: 100%; box-sizing: border-box; padding: 8px; margin-bottom: 12px; border: 1px solid #ddd; border-radius: 6px; }
+    input:focus { outline: none; border-color: #00a1d6; }
+    .hint { font-size: 12px; color: #666; margin-bottom: 12px; }
+    button { padding: 8px 16px; background: #00a1d6; color: #fff; border: none; border-radius: 6px; cursor: pointer; font-weight: 500; }
+    button:hover { background: #0090c0; }
+    .status { margin-top: 12px; font-size: 12px; color: #0a0; }
+    .status.err { color: #c00; }
+    .section { margin-top: 16px; padding-top: 12px; border-top: 1px solid #eee; }
+    .section summary { cursor: pointer; font-weight: 500; color: #555; }
+    .section.open summary { color: #00a1d6; }
+    #importJson { width: 100%; box-sizing: border-box; min-height: 80px; padding: 8px; font-family: monospace; font-size: 12px; margin: 8px 0; border: 1px solid #ddd; border-radius: 6px; }
+    #importJson:focus { outline: none; border-color: #00a1d6; }
+  </style>
+</head>
+<body>
+  <h2>视频AI助手 - 哔哩哔哩</h2>
+  <p class="hint">打开视频页即自动开始爬取整视频（音频转写），问 AI 时直接读缓存。需先启动 crawler 服务。</p>
+  <label>DeepSeek API Key（必填）</label>
+  <input type="password" id="apiKey" placeholder="sk-...">
+  <label>整视频处理服务 URL（必填）</label>
+  <input type="text" id="processorUrl" placeholder="http://localhost:8765">
+  <p class="hint">crawler 目录下运行：OPENAI_API_KEY=sk-xxx node server.js</p>
+  <label>API 基础地址（可选，留空则用 DeepSeek 官方）</label>
+  <input type="text" id="baseUrl" placeholder="https://api.deepseek.com 或 https://api.deepseek.com/v1">
+  <label>模型（可选）</label>
+  <input type="text" id="model" placeholder="deepseek-chat">
+  <button id="save">保存</button>
+  <button id="clearCache" style="margin-left:8px;background:#999">清除缓存</button>
+  <p class="status" id="status"></p>
+
+  <div class="section">
+    <details>
+      <summary>从 JSON 导入 segments（整视频爬取结果）</summary>
+      <p class="hint">将 crawl-one.js 输出的 JSON 粘贴到下方，点击导入后可在看该视频时直接使用。</p>
+      <textarea id="importJson" placeholder='{"bvid":"BVxxx","segments":[{"from":0,"to":5,"content":"..."}],"title":"可选"}'></textarea>
+      <button id="importBtn">导入</button>
+      <p class="status" id="importStatus"></p>
+    </details>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

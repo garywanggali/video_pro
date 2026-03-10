@@ -1,0 +1,14 @@
+{
+  "name": "video-pro-crawler",
+  "version": "1.0.0",
+  "description": "整视频爬取：下载 B 站音频 + Whisper 转写，供插件按时间点问 AI",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "crawl": "node crawl-one.js"
+  },
+  "dependencies": {
+    "openai": "^4.52.0"
+  }
+}
